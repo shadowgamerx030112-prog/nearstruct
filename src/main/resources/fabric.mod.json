@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "nearstruct",
+  "version": "1.1.0",
+  "name": "Near Structures",
+  "description": "5 ближайших структур на экране (кнопка K или /near)",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["ru.nearstruct.NearMod"],
+    "client": ["ru.nearstruct.NearClient"]
+  },
+  "depends": { "fabricloader": ">=0.15", "minecraft": "1.20.1", "fabric-api": "*", "java": ">=17" }
+}
