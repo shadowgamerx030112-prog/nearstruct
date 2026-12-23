@@ -5,7 +5,6 @@ import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.network.FriendlyByteBuf;
-import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerChunkCache;
 import net.minecraft.server.level.ServerLevel;
@@ -134,13 +133,7 @@ public class Search {
         buf.writeResourceLocation(level.dimension().location());
         buf.writeVarInt(found.size());
         for (Found f : found) {
-            String path = f.id.getPath();
-            String pretty = path.substring(path.lastIndexOf('/') + 1).replace('_', ' ');
-            if (path.contains("/")) pretty += " (" + path.substring(0, path.indexOf('/')).replace('_', ' ') + ")";
-            pretty = Character.toUpperCase(pretty.charAt(0)) + pretty.substring(1);
-            buf.writeComponent(Component.translatableWithFallback(
-                    "structure." + f.id.getNamespace() + "." + path.replace('/', '.'), pretty));
-            buf.writeUtf(f.id.getNamespace());
+            buf.writeResourceLocation(f.id);
             buf.writeBlockPos(f.pos);
         }
         ServerPlayNetworking.send(player, NearMod.RESULT, buf);

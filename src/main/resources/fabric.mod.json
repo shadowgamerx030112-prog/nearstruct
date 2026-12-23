@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "nearstruct",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "name": "Near Structures",
   "description": "5 ближайших структур на экране (кнопка K или /near)",
   "environment": "*",
