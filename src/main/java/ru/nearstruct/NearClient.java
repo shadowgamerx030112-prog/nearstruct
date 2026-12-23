@@ -15,6 +15,7 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -27,6 +28,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 public class NearClient implements ClientModInitializer {
@@ -299,14 +301,26 @@ public class NearClient implements ClientModInitializer {
         }
     }
 
-    // Настройки: какие структуры искать. Клик по строке включает или выключает поиск
+    // Настройки: какие структуры искать. Поиск по названию, клик по строке или W/D для прокрутки
     private class SettingsScreen extends Screen {
         private static final int PANEL_W = 300;
         private static final int ROW = 12;
         private int scroll;
+        private String query = "";
+        private EditBox box;
 
         SettingsScreen() {
             super(Component.literal("Структуры для поиска"));
+        }
+
+        @Override
+        protected void init() {
+            box = new EditBox(font, left() + 8, top() + 28, PANEL_W - 16, 14, Component.literal("Поиск"));
+            box.setResponder(s -> {
+                query = s.toLowerCase(Locale.ROOT);
+                scroll = 0;
+            });
+            addRenderableWidget(box);
         }
 
         @Override
@@ -315,9 +329,37 @@ public class NearClient implements ClientModInitializer {
         }
 
         @Override
+        public void tick() {
+            box.tick();
+        }
+
+        @Override
+        public boolean charTyped(char c, int modifiers) {
+            if (box.isFocused()) return box.charTyped(c, modifiers);
+            return super.charTyped(c, modifiers);
+        }
+
+        @Override
         public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+            // Пока курсор в поле поиска, клавиши идут в него, W/D и B не срабатывают
+            if (box.isFocused()) {
+                if (keyCode == GLFW.GLFW_KEY_ESCAPE || keyCode == GLFW.GLFW_KEY_ENTER) {
+                    box.setFocused(false);
+                    setFocused(null);
+                    return true;
+                }
+                return box.keyPressed(keyCode, scanCode, modifiers);
+            }
             if (keyCode == GLFW.GLFW_KEY_B) {
                 onClose();
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_W) {
+                scrollBy(-1);
+                return true;
+            }
+            if (keyCode == GLFW.GLFW_KEY_D) {
+                scrollBy(1);
                 return true;
             }
             return super.keyPressed(keyCode, scanCode, modifiers);
@@ -326,8 +368,25 @@ public class NearClient implements ClientModInitializer {
         private int left() { return (width - PANEL_W) / 2; }
         private int top() { return 20; }
         private int bottom() { return height - 20; }
-        private int listTop() { return top() + 26; }
+        private int listTop() { return top() + 48; }
         private int visibleRows() { return Math.max(1, (bottom() - listTop() - 4) / ROW); }
+
+        // Список с учётом поиска: совпадение по русскому названию или по id
+        private List<ResourceLocation> filtered() {
+            if (query.isEmpty()) return known;
+            List<ResourceLocation> out = new ArrayList<>();
+            for (ResourceLocation id : known) {
+                if (structureName(id).getString().toLowerCase(Locale.ROOT).contains(query)
+                        || id.toString().contains(query))
+                    out.add(id);
+            }
+            return out;
+        }
+
+        private void scrollBy(int d) {
+            int max = Math.max(0, filtered().size() - visibleRows());
+            scroll = Math.max(0, Math.min(scroll + d, max));
+        }
 
         @Override
         public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
@@ -335,17 +394,23 @@ public class NearClient implements ClientModInitializer {
             g.fill(left, top, left + PANEL_W, bottom, 0xC0081A0C);
             g.renderOutline(left, top, PANEL_W, bottom - top, 0xFF2ECC40);
             g.drawCenteredString(font, "Структуры для поиска", width / 2, top + 6, 0x55FF55);
-            g.drawCenteredString(font, "клик — вкл/выкл • колесо — прокрутка", width / 2, top + 16, 0x888888);
+            g.drawCenteredString(font, "клик — вкл/выкл • W/D или колесо — прокрутка", width / 2, top + 16, 0x888888);
+            box.render(g, mouseX, mouseY, partialTick);
 
             if (known.isEmpty()) {
                 g.drawCenteredString(font, "Нет данных: на сервере нет мода Near Structures",
                         width / 2, listTop() + 4, 0xFF5555);
                 return;
             }
+            List<ResourceLocation> list = filtered();
+            if (list.isEmpty()) {
+                g.drawCenteredString(font, "Ничего не найдено", width / 2, listTop() + 4, 0x888888);
+                return;
+            }
             int visible = visibleRows();
-            scroll = Math.max(0, Math.min(scroll, known.size() - visible));
-            for (int i = 0; i < visible && scroll + i < known.size(); i++) {
-                ResourceLocation id = known.get(scroll + i);
+            scroll = Math.max(0, Math.min(scroll, list.size() - visible));
+            for (int i = 0; i < visible && scroll + i < list.size(); i++) {
+                ResourceLocation id = list.get(scroll + i);
                 int y = listTop() + i * ROW;
                 boolean on = !excluded.contains(id);
                 if (mouseX >= left + 4 && mouseX < left + PANEL_W - 4 && mouseY >= y && mouseY < y + ROW)
@@ -359,11 +424,12 @@ public class NearClient implements ClientModInitializer {
 
         @Override
         public boolean mouseClicked(double mouseX, double mouseY, int button) {
-            if (button == 0 && !known.isEmpty() && mouseY >= listTop()
+            List<ResourceLocation> list = filtered();
+            if (button == 0 && !list.isEmpty() && mouseY >= listTop()
                     && mouseX >= left() + 4 && mouseX < left() + PANEL_W - 4) {
                 int idx = scroll + (int) ((mouseY - listTop()) / ROW);
-                if (idx < known.size() && idx < scroll + visibleRows()) {
-                    ResourceLocation id = known.get(idx);
+                if (idx < list.size() && idx < scroll + visibleRows()) {
+                    ResourceLocation id = list.get(idx);
                     if (!excluded.remove(id)) excluded.add(id);
                     saveExcluded();
                     return true;
@@ -374,8 +440,7 @@ public class NearClient implements ClientModInitializer {
 
         @Override
         public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
-            int max = Math.max(0, known.size() - visibleRows());
-            scroll = Math.max(0, Math.min(scroll - (int) Math.signum(delta), max));
+            scrollBy(-(int) Math.signum(delta));
             return true;
         }
     }
