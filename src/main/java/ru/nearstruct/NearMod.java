@@ -24,9 +24,11 @@ public class NearMod implements ModInitializer {
     @Override
     public void onInitialize() {
         // Запрос: список структур, которые игрок отключил в настройках, и поиск без них
+        // Сначала идут отключённые структуры, потом места, где игрок уже был
         ServerPlayNetworking.registerGlobalReceiver(REQUEST, (server, player, handler, buf, sender) -> {
             Set<ResourceLocation> excluded = readIds(buf);
-            server.execute(() -> start(player, excluded));
+            List<Search.Visit> visits = readVisits(buf);
+            server.execute(() -> start(player, excluded, visits));
         });
 
         // Сразу после входа отправляем игроку все структуры, которые можно искать
@@ -49,10 +51,10 @@ public class NearMod implements ModInitializer {
         ServerLifecycleEvents.SERVER_STOPPED.register(server -> SEARCHES.clear());
     }
 
-    private static void start(ServerPlayer player, Set<ResourceLocation> excluded) {
+    private static void start(ServerPlayer player, Set<ResourceLocation> excluded, List<Search.Visit> visits) {
         if (SEARCHES.containsKey(player.getUUID())) return;
         player.displayClientMessage(Component.literal("§aИщу структуры..."), true);
-        SEARCHES.put(player.getUUID(), new Search(player, excluded));
+        SEARCHES.put(player.getUUID(), new Search(player, excluded, visits));
     }
 
     // Все структуры, которые встречаются в структурных наборах мира (без повторов, по алфавиту)
@@ -69,5 +71,17 @@ public class NearMod implements ModInitializer {
         int n = buf.readVarInt();
         for (int i = 0; i < n; i++) ids.add(buf.readResourceLocation());
         return ids;
+    }
+
+    private static List<Search.Visit> readVisits(FriendlyByteBuf buf) {
+        int n = buf.readVarInt();
+        List<Search.Visit> visits = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            ResourceLocation dim = buf.readResourceLocation();
+            int x = buf.readInt();
+            int z = buf.readInt();
+            visits.add(new Search.Visit(dim, x, z));
+        }
+        return visits;
     }
 }

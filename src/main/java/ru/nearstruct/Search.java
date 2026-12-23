@@ -25,6 +25,7 @@ public class Search {
     private static final int RADIUS = 128;        // в чанках (2048 блоков)
     private static final int CUSTOM_RADIUS = 32;  // для нестандартных типов размещения
     private static final int COUNT = 5;
+    private static final double ARRIVE = 12;      // как на клиенте: на таком расстоянии место считается пройденным
 
     private record Candidate(StructureSet set, ChunkPos chunk, BlockPos pos, long dist) {}
     private record Found(ResourceLocation id, BlockPos pos) {}
@@ -36,10 +37,15 @@ public class Search {
     private final PriorityQueue<Candidate> queue = new PriorityQueue<>(Comparator.comparingLong(Candidate::dist));
     private final List<Found> found = new ArrayList<>();
     private final Set<ResourceLocation> excluded;  // структуры, которые игрок отключил
+    private final List<Visit> visits;              // места, где игрок уже был
 
-    Search(ServerPlayer player, Set<ResourceLocation> excluded) {
+    /** Место, где игрок уже был: измерение и координаты X, Z. */
+    record Visit(ResourceLocation dim, int x, int z) {}
+
+    Search(ServerPlayer player, Set<ResourceLocation> excluded, List<Visit> visits) {
         this.player = player;
         this.excluded = excluded;
+        this.visits = visits;
         this.level = player.serverLevel();
         this.state = level.getChunkSource().getGeneratorState();
         this.origin = player.blockPosition();
@@ -116,7 +122,17 @@ public class Search {
         return holder.unwrapKey().map(k -> excluded.contains(k.location())).orElse(false);
     }
 
+    // Считаем место посещённым, если рядом (по горизонтали) игрок уже был
+    private boolean isVisited(int x, int z) {
+        ResourceLocation dim = level.dimension().location();
+        for (Visit v : visits) {
+            if (v.dim().equals(dim) && Math.hypot(v.x() - x, v.z() - z) <= ARRIVE) return true;
+        }
+        return false;
+    }
+
     private boolean tryStructure(Holder<Structure> holder, Candidate c) {
+        if (isVisited(c.pos.getX(), c.pos.getZ())) return false;
         try {
             Structure structure = holder.value();
             ServerChunkCache cache = level.getChunkSource();

@@ -13,6 +13,7 @@ import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
@@ -45,11 +46,15 @@ public class NearClient implements ClientModInitializer {
     private final List<Hit> hits = new ArrayList<>();
     private List<ResourceLocation> known = new ArrayList<>();          // все структуры с сервера
     private final Set<ResourceLocation> excluded = new HashSet<>();   // отключённые в настройках
+    // Места, где игрок уже был (сохраняются в файл, отдельно для каждого сервера или мира)
+    private record Visit(String world, ResourceLocation dim, int x, int z) {}
+    private final Set<Visit> visited = new HashSet<>();
 
     @Override
     public void onInitializeClient() {
         enabled = Files.exists(flag());
         loadExcluded();
+        loadVisited();
 
         KeyMapping key = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "Ближайшие структуры", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, "Near Structures"));
@@ -89,10 +94,16 @@ public class NearClient implements ClientModInitializer {
             while (settingsKey.consumeClick()) {
                 if (mc.screen == null) mc.setScreen(new SettingsScreen());
             }
-            // Дошли до структуры: убираем строку (следующий поиск найдёт её снова)
-            if (enabled && mc.player != null && mc.player.level().dimension().location().equals(dimension))
-                lines.removeIf(l -> Math.hypot(l.pos.getX() - mc.player.getX(),
-                        l.pos.getZ() - mc.player.getZ()) <= ARRIVE);
+            // Дошли до структуры: убираем строку и запоминаем место, чтобы больше не искать его
+            if (enabled && mc.player != null && mc.player.level().dimension().location().equals(dimension)) {
+                String world = worldKey(mc);
+                lines.removeIf(l -> {
+                    boolean arrived = Math.hypot(l.pos.getX() - mc.player.getX(),
+                            l.pos.getZ() - mc.player.getZ()) <= ARRIVE;
+                    if (arrived) markVisited(world, l.pos);
+                    return arrived;
+                });
+            }
         });
 
         ClientPlayNetworking.registerGlobalReceiver(NearMod.RESULT, (mc, handler, buf, sender) -> {
@@ -163,7 +174,55 @@ public class NearClient implements ClientModInitializer {
             var buf = PacketByteBufs.create();
             buf.writeVarInt(excluded.size());
             for (ResourceLocation id : excluded) buf.writeResourceLocation(id);
+            String world = worldKey(mc);
+            List<Visit> mine = visited.stream().filter(v -> v.world().equals(world)).toList();
+            buf.writeVarInt(mine.size());
+            for (Visit v : mine) {
+                buf.writeResourceLocation(v.dim());
+                buf.writeInt(v.x());
+                buf.writeInt(v.z());
+            }
             ClientPlayNetworking.send(NearMod.REQUEST, buf);
+        }
+    }
+
+    // Ключ мира: адрес сервера или название одиночного мира
+    private static String worldKey(Minecraft mc) {
+        if (mc.getCurrentServer() != null) return "srv:" + mc.getCurrentServer().ip;
+        IntegratedServer server = mc.getSingleplayerServer();
+        return server != null ? "sp:" + server.getWorldData().getLevelName() : "";
+    }
+
+    private void markVisited(String world, BlockPos pos) {
+        visited.add(new Visit(world, dimension, pos.getX(), pos.getZ()));
+        saveVisited();
+    }
+
+    private static Path visitedFile() {
+        return FabricLoader.getInstance().getConfigDir().resolve("nearstruct.visited");
+    }
+
+    private void loadVisited() {
+        try {
+            if (!Files.exists(visitedFile())) return;
+            for (String s : Files.readAllLines(visitedFile())) {
+                String[] p = s.split("\t");
+                if (p.length != 4) continue;
+                ResourceLocation dim = ResourceLocation.tryParse(p[1]);
+                if (dim == null) continue;
+                visited.add(new Visit(p[0], dim, Integer.parseInt(p[2]), Integer.parseInt(p[3])));
+            }
+        } catch (IOException | NumberFormatException ignored) {
+        }
+    }
+
+    private void saveVisited() {
+        try {
+            Files.write(visitedFile(), visited.stream()
+                    .map(v -> String.join("\t", v.world(), v.dim().toString(),
+                            String.valueOf(v.x()), String.valueOf(v.z())))
+                    .sorted().toList());
+        } catch (IOException ignored) {
         }
     }
 
