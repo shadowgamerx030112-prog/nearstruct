@@ -157,7 +157,6 @@ public class NearClient implements ClientModInitializer {
             mc.player.displayClientMessage(Component.literal("§eСначала включите таблицу: /near on"), false);
         else if (!ClientPlayNetworking.canSend(NearMod.REQUEST))
             mc.player.displayClientMessage(Component.literal("§cНа сервере нет мода Near Structures"), false);
-        else
         else {
             var buf = PacketByteBufs.create();
             buf.writeVarInt(excluded.size());
