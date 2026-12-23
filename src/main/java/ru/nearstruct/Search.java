@@ -35,9 +35,11 @@ public class Search {
     private final BlockPos origin;
     private final PriorityQueue<Candidate> queue = new PriorityQueue<>(Comparator.comparingLong(Candidate::dist));
     private final List<Found> found = new ArrayList<>();
+    private final Set<ResourceLocation> excluded;  // структуры, которые игрок отключил
 
-    Search(ServerPlayer player) {
+    Search(ServerPlayer player, Set<ResourceLocation> excluded) {
         this.player = player;
+        this.excluded = excluded;
         this.level = player.serverLevel();
         this.state = level.getChunkSource().getGeneratorState();
         this.origin = player.blockPosition();
@@ -105,8 +107,13 @@ public class Search {
             }
             StructureSet.StructureSelectionEntry entry = list.remove(i);
             total -= entry.weight();
+            if (isExcluded(entry.structure())) continue;
             if (tryStructure(entry.structure(), c)) return;
         }
+    }
+
+    private boolean isExcluded(Holder<Structure> holder) {
+        return holder.unwrapKey().map(k -> excluded.contains(k.location())).orElse(false);
     }
 
     private boolean tryStructure(Holder<Structure> holder, Candidate c) {

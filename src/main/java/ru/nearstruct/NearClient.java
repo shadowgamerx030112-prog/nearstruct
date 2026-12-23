@@ -25,7 +25,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 public class NearClient implements ClientModInitializer {
     private record Line(Component name, String mod, BlockPos pos) {}
@@ -39,15 +41,20 @@ public class NearClient implements ClientModInitializer {
     private boolean searched;
     private int total;
     private final List<Hit> hits = new ArrayList<>();
+    private List<ResourceLocation> known = new ArrayList<>();          // все структуры с сервера
+    private final Set<ResourceLocation> excluded = new HashSet<>();   // отключённые в настройках
 
     @Override
     public void onInitializeClient() {
         enabled = Files.exists(flag());
+        loadExcluded();
 
         KeyMapping key = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "Ближайшие структуры", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, "Near Structures"));
         KeyMapping mouseKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "Таблица с курсором", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_G, "Near Structures"));
+        KeyMapping settingsKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "Настройки структур", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_B, "Near Structures"));
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) ->
             dispatcher.register(ClientCommandManager.literal("near")
@@ -77,6 +84,9 @@ public class NearClient implements ClientModInitializer {
                     mc.setScreen(new NearScreen());
                 }
             }
+            while (settingsKey.consumeClick()) {
+                if (mc.screen == null) mc.setScreen(new SettingsScreen());
+            }
             // Дошли до структуры: убираем строку (следующий поиск найдёт её снова)
             if (enabled && mc.player != null && mc.player.level().dimension().location().equals(dimension))
                 lines.removeIf(l -> Math.hypot(l.pos.getX() - mc.player.getX(),
@@ -99,14 +109,23 @@ public class NearClient implements ClientModInitializer {
             });
         });
 
+        ClientPlayNetworking.registerGlobalReceiver(NearMod.LIST, (mc, handler, buf, sender) -> {
+            int n = buf.readVarInt();
+            List<ResourceLocation> list = new ArrayList<>();
+            for (int i = 0; i < n; i++) list.add(buf.readResourceLocation());
+            mc.execute(() -> known = list);
+        });
+
         ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> {
             lines = new ArrayList<>();
+            known = new ArrayList<>();
             dimension = null;
             searched = false;
         });
         HudRenderCallback.EVENT.register((graphics, delta) -> {
-            // На экране с курсором таблицу рисует сам экран
-            if (!(Minecraft.getInstance().screen instanceof NearScreen))
+            // На экранах с курсором таблицу рисует сам экран
+            Screen current = Minecraft.getInstance().screen;
+            if (!(current instanceof NearScreen) && !(current instanceof SettingsScreen))
                 drawTable(graphics, -1, -1, false);
         });
     }
@@ -139,7 +158,34 @@ public class NearClient implements ClientModInitializer {
         else if (!ClientPlayNetworking.canSend(NearMod.REQUEST))
             mc.player.displayClientMessage(Component.literal("§cНа сервере нет мода Near Structures"), false);
         else
-            ClientPlayNetworking.send(NearMod.REQUEST, PacketByteBufs.empty());
+        else {
+            var buf = PacketByteBufs.create();
+            buf.writeVarInt(excluded.size());
+            for (ResourceLocation id : excluded) buf.writeResourceLocation(id);
+            ClientPlayNetworking.send(NearMod.REQUEST, buf);
+        }
+    }
+
+    private static Path excludedFile() {
+        return FabricLoader.getInstance().getConfigDir().resolve("nearstruct.excluded");
+    }
+
+    private void loadExcluded() {
+        try {
+            if (!Files.exists(excludedFile())) return;
+            for (String s : Files.readAllLines(excludedFile())) {
+                ResourceLocation id = ResourceLocation.tryParse(s.trim());
+                if (id != null) excluded.add(id);
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    private void saveExcluded() {
+        try {
+            Files.write(excludedFile(), excluded.stream().map(ResourceLocation::toString).sorted().toList());
+        } catch (IOException ignored) {
+        }
     }
 
     private static String dimensionName(ResourceLocation id) {
@@ -251,6 +297,87 @@ public class NearClient implements ClientModInitializer {
                 }
             }
             return super.mouseClicked(mouseX, mouseY, button);
+        }
+    }
+
+    // Настройки: какие структуры искать. Клик по строке включает или выключает поиск
+    private class SettingsScreen extends Screen {
+        private static final int PANEL_W = 300;
+        private static final int ROW = 12;
+        private int scroll;
+
+        SettingsScreen() {
+            super(Component.literal("Структуры для поиска"));
+        }
+
+        @Override
+        public boolean isPauseScreen() {
+            return false;
+        }
+
+        @Override
+        public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+            if (keyCode == GLFW.GLFW_KEY_B) {
+                onClose();
+                return true;
+            }
+            return super.keyPressed(keyCode, scanCode, modifiers);
+        }
+
+        private int left() { return (width - PANEL_W) / 2; }
+        private int top() { return 20; }
+        private int bottom() { return height - 20; }
+        private int listTop() { return top() + 26; }
+        private int visibleRows() { return Math.max(1, (bottom() - listTop() - 4) / ROW); }
+
+        @Override
+        public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+            int left = left(), top = top(), bottom = bottom();
+            g.fill(left, top, left + PANEL_W, bottom, 0xC0081A0C);
+            g.renderOutline(left, top, PANEL_W, bottom - top, 0xFF2ECC40);
+            g.drawCenteredString(font, "Структуры для поиска", width / 2, top + 6, 0x55FF55);
+            g.drawCenteredString(font, "клик — вкл/выкл • колесо — прокрутка", width / 2, top + 16, 0x888888);
+
+            if (known.isEmpty()) {
+                g.drawCenteredString(font, "Нет данных: на сервере нет мода Near Structures",
+                        width / 2, listTop() + 4, 0xFF5555);
+                return;
+            }
+            int visible = visibleRows();
+            scroll = Math.max(0, Math.min(scroll, known.size() - visible));
+            for (int i = 0; i < visible && scroll + i < known.size(); i++) {
+                ResourceLocation id = known.get(scroll + i);
+                int y = listTop() + i * ROW;
+                boolean on = !excluded.contains(id);
+                if (mouseX >= left + 4 && mouseX < left + PANEL_W - 4 && mouseY >= y && mouseY < y + ROW)
+                    g.fill(left + 4, y, left + PANEL_W - 4, y + ROW, 0x30FFFFFF);
+                g.drawString(font, on ? "✔" : "✘", left + 10, y + 2, on ? 0x7CFF7C : 0xFF5555);
+                String name = structureName(id).getString();
+                if (font.width(name) > PANEL_W - 40) name = font.plainSubstrByWidth(name, PANEL_W - 40) + "…";
+                g.drawString(font, name, left + 26, y + 2, on ? 0xFFFFFF : 0x777777);
+            }
+        }
+
+        @Override
+        public boolean mouseClicked(double mouseX, double mouseY, int button) {
+            if (button == 0 && !known.isEmpty() && mouseY >= listTop()
+                    && mouseX >= left() + 4 && mouseX < left() + PANEL_W - 4) {
+                int idx = scroll + (int) ((mouseY - listTop()) / ROW);
+                if (idx < known.size() && idx < scroll + visibleRows()) {
+                    ResourceLocation id = known.get(idx);
+                    if (!excluded.remove(id)) excluded.add(id);
+                    saveExcluded();
+                    return true;
+                }
+            }
+            return super.mouseClicked(mouseX, mouseY, button);
+        }
+
+        @Override
+        public boolean mouseScrolled(double mouseX, double mouseY, double delta) {
+            int max = Math.max(0, known.size() - visibleRows());
+            scroll = Math.max(0, Math.min(scroll - (int) Math.signum(delta), max));
+            return true;
         }
     }
 }
