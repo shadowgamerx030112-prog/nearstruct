@@ -29,6 +29,8 @@ import java.util.List;
 
 public class NearClient implements ClientModInitializer {
     private record Line(Component name, String mod, BlockPos pos) {}
+    // Кликабельная область названия на экране таблицы
+    private record Hit(int x1, int y1, int x2, int y2, Line line) {}
     private static final double ARRIVE = 12;  // блоков по горизонтали
 
     private List<Line> lines = new ArrayList<>();
@@ -36,6 +38,7 @@ public class NearClient implements ClientModInitializer {
     private boolean enabled;   // по умолчанию таблица скрыта
     private boolean searched;
     private int total;
+    private final List<Hit> hits = new ArrayList<>();
 
     @Override
     public void onInitializeClient() {
@@ -43,13 +46,15 @@ public class NearClient implements ClientModInitializer {
 
         KeyMapping key = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "Ближайшие структуры", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, "Near Structures"));
+        KeyMapping mouseKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+                "Таблица с курсором", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_G, "Near Structures"));
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registry) ->
             dispatcher.register(ClientCommandManager.literal("near")
                 .executes(ctx -> { search(); return 1; })
                 .then(ClientCommandManager.literal("on").executes(ctx -> {
                     setEnabled(true);
-                    ctx.getSource().sendFeedback(Component.literal("§aТаблица включена. Поиск: /near или K"));
+                    ctx.getSource().sendFeedback(Component.literal("§aТаблица включена. Поиск: /near или K, курсор: G"));
                     return 1;
                 }))
                 .then(ClientCommandManager.literal("off").executes(ctx -> {
@@ -62,6 +67,15 @@ public class NearClient implements ClientModInitializer {
             while (key.consumeClick()) {
                 if (Screen.hasShiftDown()) setEnabled(false);
                 else search();
+            }
+            while (mouseKey.consumeClick()) {
+                if (mc.screen != null) continue;
+                if (!enabled) {
+                    if (mc.player != null)
+                        mc.player.displayClientMessage(Component.literal("§eСначала включите таблицу: /near on"), false);
+                } else {
+                    mc.setScreen(new NearScreen());
+                }
             }
             // Дошли до структуры: убираем строку (следующий поиск найдёт её снова)
             if (enabled && mc.player != null && mc.player.level().dimension().location().equals(dimension))
@@ -90,7 +104,11 @@ public class NearClient implements ClientModInitializer {
             dimension = null;
             searched = false;
         });
-        HudRenderCallback.EVENT.register((graphics, delta) -> render(graphics));
+        HudRenderCallback.EVENT.register((graphics, delta) -> {
+            // На экране с курсором таблицу рисует сам экран
+            if (!(Minecraft.getInstance().screen instanceof NearScreen))
+                drawTable(graphics, -1, -1, false);
+        });
     }
 
     private static Component structureName(ResourceLocation id) {
@@ -133,16 +151,22 @@ public class NearClient implements ClientModInitializer {
         };
     }
 
-    private void render(GuiGraphics g) {
+    private boolean inDimension(Minecraft mc) {
+        return mc.player != null && dimension != null && mc.player.level().dimension().location().equals(dimension);
+    }
+
+    // Рисует таблицу; при interactive запоминает области названий для клика мышью
+    private void drawTable(GuiGraphics g, int mouseX, int mouseY, boolean interactive) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.options.renderDebug || !enabled) return;
         Font font = mc.font;
+        if (interactive) hits.clear();
 
         String title = !searched ? "Нажмите K или введите /near"
                 : (total == 0 ? "Рядом структур не найдено"
                 : lines.isEmpty() ? "Все структуры посещены"
                 : "Ближайшие структуры") + " • " + dimensionName(dimension);
-        boolean sameDimension = dimension != null && mc.player.level().dimension().location().equals(dimension);
+        boolean sameDimension = inDimension(mc);
         List<Component> rows = new ArrayList<>();
         for (Line l : lines) {
             int dist = (int) Math.hypot(l.pos.getX() - mc.player.getX(), l.pos.getZ() - mc.player.getZ());
@@ -165,7 +189,68 @@ public class NearClient implements ClientModInitializer {
         g.renderOutline(x, y, w, h, 0xFF2ECC40);
         g.renderOutline(x + 1, y + 1, w - 2, h - 2, 0xFF166B20);
         g.drawCenteredString(font, title, x + w / 2, y + 6, 0x55FF55);
-        for (int i = 0; i < rows.size(); i++)
-            g.drawString(font, rows.get(i), x + 8, y + 19 + i * 12, 0xFFFFFF);
+        for (int i = 0; i < rows.size(); i++) {
+            int rowY = y + 19 + i * 12;
+            g.drawString(font, rows.get(i), x + 8, rowY, 0xFFFFFF);
+            if (interactive && i < lines.size()) {
+                Line l = lines.get(i);
+                int x1 = x + 8, x2 = x1 + font.width(l.name), y1 = rowY, y2 = rowY + 9;
+                hits.add(new Hit(x1, y1, x2, y2, l));
+                if (mouseX >= x1 && mouseX < x2 && mouseY >= y1 && mouseY < y2)
+                    g.fill(x1, y2, x2, y2 + 1, 0xFF7CFF7C);  // подчёркивание под наведённым названием
+            }
+        }
+    }
+
+    // Телепорт через /tp: сервер принимает команду только от оператора
+    private void teleport(Line l) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.getConnection() == null) return;
+        if (!inDimension(mc)) {
+            mc.player.displayClientMessage(Component.literal("§cЭта структура в другом измерении"), false);
+            return;
+        }
+        // sendCommand не пишет команду в чат
+        mc.getConnection().sendCommand("tp @s " + l.pos.getX() + " " + l.pos.getY() + " " + l.pos.getZ());
+        mc.setScreen(null);
+    }
+
+    // Экран с курсором: открывается клавишей G, по клику на название телепортирует
+    private class NearScreen extends Screen {
+        NearScreen() {
+            super(Component.literal("Ближайшие структуры"));
+        }
+
+        @Override
+        public boolean isPauseScreen() {
+            return false;  // в одиночной игре мир не останавливается
+        }
+
+        @Override
+        public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+            if (keyCode == GLFW.GLFW_KEY_G) {
+                onClose();
+                return true;
+            }
+            return super.keyPressed(keyCode, scanCode, modifiers);
+        }
+
+        @Override
+        public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+            drawTable(g, mouseX, mouseY, true);
+        }
+
+        @Override
+        public boolean mouseClicked(double mouseX, double mouseY, int button) {
+            if (button == 0) {
+                for (Hit h : hits) {
+                    if (mouseX >= h.x1() && mouseX < h.x2() && mouseY >= h.y1() && mouseY < h.y2()) {
+                        teleport(h.line());
+                        return true;
+                    }
+                }
+            }
+            return super.mouseClicked(mouseX, mouseY, button);
+        }
     }
 }
